@@ -1,7 +1,8 @@
 ---
 title: SSH Private Keys in Hardware
-description: Passphrases help. Hardware-backed keys help more. What changes when usable private key material is bound to a TPM, Secure Enclave, or YubiKey.
+description: Passphrases help. Hardware-backed keys help more. What changes when usable private key material is bound to a TPM, Secure Enclave, or YubiKey — and where post-quantum SSH fits.
 pubDate: 23 November 2026
+updatedDate: 4 December 2026
 heroImage: ../../assets/blog/KeyAndDoor.jpeg
 heroCredit: Edmund Lou @ unsplash.com
 heroLink: https://unsplash.com/photos/brass-door-handle-on-blue-wooden-door-SKi0kbloPxw
@@ -240,6 +241,95 @@ That trade is the whole point:
 
 For many people who already carry a YubiKey, or who live on a Mac with a Secure Enclave, or who have a TPM sitting unused under Linux, that is a trade worth making.
 
+## Post-quantum SSH
+
+Hardware-backed keys protect *where* private key material lives.
+[Post-quantum cryptography](https://www.openssh.org/pq.html) is a different problem: which algorithms stay safe if a cryptographically-relevant quantum computer arrives.
+
+SSH uses cryptography in two places that matter here:
+
+1. **Key exchange** — agrees the session keys that encrypt the connection.
+   If someone records traffic today and breaks the exchange later, they can decrypt the whole session ("store now, decrypt later").
+2. **Signatures** — prove who you are (user keys) and which host you reached (host keys).
+   There is no harvest-now-decrypt-later risk for signatures; urgency is about retiring classical signature keys *before* quantum computers that can forge them exist.
+
+### Which OpenSSH versions do post-quantum key exchange?
+
+OpenSSH's post-quantum key exchange algorithms are hybrids: a post-quantum KEM plus a classical X25519 exchange, so they are no worse than classical X25519 even if the newer half ages badly.
+
+| Algorithm | First OpenSSH release | Notes |
+| --- | --- | --- |
+| `sntrup761x25519-sha512` (and `...@openssh.com`) | **9.0** (April 2022) | Default from 9.0 until 10.0 |
+| `mlkem768x25519-sha256` | **9.9** (September 2024) | Default from **10.0** (April 2025) |
+
+From **10.1**, the client warns when a connection negotiates a non-post-quantum key exchange (silenceable with `WarnWeakCrypto` in `ssh_config`).
+
+Check what your client offers:
+
+```bash
+ssh -Q kex | rg 'sntrup761|mlkem768'
+ssh -V
+```
+
+Both ends need a supporting implementation.
+A modern client talking to an old server will fall back to classical KEX — that is when the 10.1 warning appears.
+
+### Which OpenSSH versions can generate post-quantum keys?
+
+Key exchange is negotiated automatically.
+Post-quantum *authentication keys* are a separate key type you generate with `ssh-keygen`.
+
+OpenSSH **10.6** (October 2026) enables the hybrid signature algorithm `ssh-mldsa44-ed25519` by default.
+It pairs [ML-DSA-44](https://csrc.nist.gov/pubs/fips/204/final) (NIST's lattice signature standard) with Ed25519.
+Both halves must verify, so it is never weaker than Ed25519 alone.
+
+```bash
+# Needs OpenSSH 10.6+ on the machine that generates the key
+# and on servers that will accept it
+ssh-keygen -t mldsa44-ed25519 -f ~/.ssh/id_mldsa44_ed25519
+```
+
+Host keys of the same type are created with `ssh-keygen -A` on a 10.6+ server (file: `/etc/ssh/ssh_host_mldsa44_ed25519_key`).
+
+Versions **10.4–10.5** had an experimental `ssh-mldsa44-ed25519@openssh.com` form that is not interoperable with the final 10.6 name.
+OpenSSH says those experimental keys should be regenerated.
+Stick to **10.6+** for `mldsa44-ed25519`.
+
+### Where can you store PQC keys in hardware?
+
+Today: mostly you cannot — not for OpenSSH user keys in the same way this post describes for classical keys.
+
+**TPM**
+
+Typical TPM 2.0 chips and [`ssh-tpm-agent`](https://github.com/Foxboron/ssh-tpm-agent) support RSA and ECDSA.
+They do not generate or seal OpenSSH `mldsa44-ed25519` keys.
+The Trusted Computing Group's newer [PTP 1.07](https://trustedcomputinggroup.org/) profile defines "PQC-ready" TPMs with ML-KEM / ML-DSA, but that is a hardware and firmware generation that is only starting to appear — and SSH tooling has not caught up to "TPM-backed mldsa44-ed25519" yet.
+
+**YubiKey**
+
+Current shipping YubiKeys store classical FIDO / PIV material (`ed25519-sk`, `ecdsa-sk`, PIV slots).
+They do not hold OpenSSH post-quantum user keys.
+Yubico has a [PQC beta programme](https://www.yubico.com/pqc-beta-program/) (public beta from November 2026) for next-generation keys with ML-DSA and ML-KEM aimed at FIDO and PIV — still not a drop-in `ssh-keygen -t mldsa44-ed25519-sk` path.
+
+**Apple Secure Enclave**
+
+For OpenSSH on a Mac today, the Secure Enclave path remains the classical P-256 identity described earlier (`sc_auth` / `ssh-keychain.dylib`).
+There is no OpenSSH provider that keeps an `mldsa44-ed25519` private key inside the enclave.
+
+Apple has started exposing ML-DSA (and ML-KEM) via CryptoKit's Secure Enclave APIs on recent OS releases, but that is an application cryptography surface — not wired into OpenSSH SSH authentication.
+Until Apple and OpenSSH grow a Secure Enclave-backed SSH key type for ML-DSA, treat PQC SSH keys on a Mac as ordinary (passphrase-protected) files, or keep classical hardware-backed keys alongside a software PQC key.
+
+**Practical split**
+
+| Concern | What to do now |
+| --- | --- |
+| Session privacy against store-now-decrypt-later | Run OpenSSH **9.0+** (ideally **10.0+**) on clients and servers so hybrid PQC KEX is used by default |
+| Post-quantum user/host *identity* | Generate `mldsa44-ed25519` with OpenSSH **10.6+** where both ends support it; keep a classical key as fallback |
+| Hardware-backed non-exportable private keys | Still classical for now (TPM ECDSA/RSA, YubiKey `-sk`, Secure Enclave P-256) |
+
+PQC key exchange does not require a new private key file at all.
+PQC authentication keys do — and for those, the hardware-backed story this post cares about is still catching up.
+
 ## HOW TO: Generate a key on Linux
 
 Install [`ssh-tpm-agent`](https://github.com/Foxboron/ssh-tpm-agent) (packaged on some distros, or via Go), then create a TPM-sealed key:
@@ -272,11 +362,11 @@ Install the `.pub` on your servers.
 
 ### A note on ed25519 on the Mac
 
-The Secure Enclave cannot do [Ed25519](https://en.wikipedia.org/wiki/EdDSA#Ed25519).
-Apple's hardware only supports [NIST P-256](https://en.wikipedia.org/wiki/Elliptic_Curve_Digital_Signature_Algorithm) elliptic curve keys for enclave-protected keys ([Apple's documentation](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave)).
-That is a hardware limit of the Secure Enclave, not an OpenSSH limitation.
-So a Secure Enclave SSH key will be something like `sk-ecdsa-sha2-nistp256@openssh.com`, not `ed25519-sk`.
+The OpenSSH Secure Enclave path cannot do [Ed25519](https://en.wikipedia.org/wiki/EdDSA#Ed25519).
+The `sc_auth` / `ssh-keychain.dylib` flow creates [NIST P-256](https://en.wikipedia.org/wiki/Elliptic_Curve_Digital_Signature_Algorithm) keys, so you get something like `sk-ecdsa-sha2-nistp256@openssh.com`, not `ed25519-sk`.
+That is a limit of the SSH integration (and historically of the enclave's supported curves), not of OpenSSH's software Ed25519 support.
 If you want Ed25519 in hardware on a Mac, use a [YubiKey](https://developers.yubico.com/SSH/) (or similar) instead.
+For post-quantum keys, see the section above: OpenSSH `mldsa44-ed25519` is not backed by the Secure Enclave today.
 
 ## HOW TO: Generate a key with Yubikey
 
