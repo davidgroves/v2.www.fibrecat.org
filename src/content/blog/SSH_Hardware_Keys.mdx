@@ -431,7 +431,7 @@ Until Apple and OpenSSH grow a Secure Enclave-backed SSH key type for ML-DSA, tr
 | Concern | What to do now |
 | --- | --- |
 | Session privacy against store-now-decrypt-later | Run OpenSSH **9.0+** (ideally **10.0+**) on clients and servers so hybrid PQC KEX is used by default |
-| Post-quantum user/host *identity* | Generate `mldsa44-ed25519` with OpenSSH **10.6+** where both ends support it; keep a classical key as fallback |
+| Post-quantum user/host *identity* | Generate `mldsa44-ed25519` with OpenSSH **10.6+** where both ends support it |
 | Hardware-backed non-exportable private keys | Still classical for now (TPM ECDSA/RSA, YubiKey `-sk`, Secure Enclave P-256) |
 
 PQC key exchange does not require a new private key file at all.
