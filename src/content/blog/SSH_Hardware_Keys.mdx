@@ -241,7 +241,114 @@ That trade is the whole point:
 
 For many people who already carry a YubiKey, or who live on a Mac with a Secure Enclave, or who have a TPM sitting unused under Linux, that is a trade worth making.
 
-## Post-quantum SSH
+## HOW TO: Generate a key on Linux
+
+Install [`ssh-tpm-agent`](https://github.com/Foxboron/ssh-tpm-agent) (packaged on some distros, or via Go), then create a TPM-sealed key:
+
+```bash
+# Install (one option; your distro may package it)
+go install github.com/foxboron/ssh-tpm-agent/cmd/...@latest
+
+# Create a key bound to this machine's TPM
+ssh-tpm-keygen
+```
+
+That writes something like `~/.ssh/id_ecdsa.tpm` (sealed private key) and `~/.ssh/id_ecdsa.pub` (public key).
+Copy the `.pub` file into `authorized_keys` on servers as usual.
+
+## HOW TO: Generate a key on OSX
+
+On a Mac with a [Secure Enclave](https://support.apple.com/en-gb/guide/security/sec59b0b31ff/web), create a non-exportable identity and export an OpenSSH handle for it:
+
+```bash
+# Non-exportable P-256 key in the Secure Enclave; Touch ID on use
+sc_auth create-ctk-identity -l ssh -k p-256-ne -t bio
+
+# Download the handle into ~/.ssh (not the private key itself)
+cd ~/.ssh && ssh-keygen -K -w /usr/lib/ssh-keychain.dylib -N ""
+```
+
+You will get a public key file (and a small handle file) named after the label.
+Install the `.pub` on your servers.
+
+### A note on ed25519 on the Mac
+
+The OpenSSH Secure Enclave path cannot do [Ed25519](https://en.wikipedia.org/wiki/EdDSA#Ed25519).
+The `sc_auth` / `ssh-keychain.dylib` flow creates [NIST P-256](https://en.wikipedia.org/wiki/Elliptic_Curve_Digital_Signature_Algorithm) keys, so you get something like `sk-ecdsa-sha2-nistp256@openssh.com`, not `ed25519-sk`.
+That is a limit of the SSH integration (and historically of the enclave's supported curves), not of OpenSSH's software Ed25519 support.
+If you want Ed25519 in hardware on a Mac, use a [YubiKey](https://developers.yubico.com/SSH/) (or similar) instead.
+For post-quantum keys, see the topical update at the end: OpenSSH `mldsa44-ed25519` is not backed by the Secure Enclave today.
+
+## HOW TO: Generate a key with Yubikey
+
+Plug the [YubiKey](https://developers.yubico.com/SSH/) in, then:
+
+```bash
+ssh-keygen -t ed25519-sk -O resident -O verify-required -f ~/.ssh/id_ed25519_sk
+```
+
+- `ed25519-sk` keeps the private key material on the token ([Yubico's FIDO2 SSH guide](https://developers.yubico.com/SSH/Securing_SSH_with_FIDO2.html))
+- `resident` stores the key handle on the YubiKey so you can reload it on another machine with `ssh-keygen -K`
+- `verify-required` requires user verification as well as a touch: a [FIDO2](https://fidoalliance.org/fido2/) PIN on most YubiKeys, or a fingerprint on the [YubiKey Bio Series](https://www.yubico.com/products/yubikey-bio-series/)
+
+Copy `~/.ssh/id_ed25519_sk.pub` to your servers.
+
+On macOS, Apple's built-in OpenSSH often lacks FIDO support.
+Install OpenSSH from [Homebrew](https://brew.sh/) (`brew install openssh`) and put it first on your `PATH` if `ed25519-sk` is refused.
+
+## HOW TO: Use a key on Linux
+
+Point SSH at the TPM agent, then connect as normal:
+
+```bash
+ssh-tpm-agent --install-user-units
+systemctl --user enable --now ssh-tpm-agent.socket
+
+# In your shell profile, or for this session:
+export SSH_AUTH_SOCK="$(ssh-tpm-agent --print-socket)"
+
+ssh user@server.example.com
+```
+
+The agent loads `*.tpm` keys from `~/.ssh`.
+You may be prompted for a PIN or passphrase if you set one at creation time.
+
+## HOW TO: Use a key on OSX
+
+Tell OpenSSH to use Apple's [Secure Enclave](https://support.apple.com/en-gb/guide/security/sec59b0b31ff/web) provider, then use the handle file:
+
+```bash
+export SSH_SK_PROVIDER=/usr/lib/ssh-keychain.dylib
+
+ssh -i ~/.ssh/id_ecdsa_sk_rk_ssh user@server.example.com
+```
+
+(The exact handle filename depends on the label you chose with `sc_auth`; check `~/.ssh`.)
+
+[Touch ID](https://support.apple.com/en-gb/HT207054) will prompt when the enclave signs.
+You can put the `SSH_SK_PROVIDER` export in your shell profile so you do not have to set it every time.
+
+## HOW TO: Use a key with Yubikey
+
+With the YubiKey plugged in:
+
+```bash
+# If you still have the local key file from generation:
+ssh -i ~/.ssh/id_ed25519_sk user@server.example.com
+
+# On a new machine, reload resident keys from the token:
+ssh-keygen -K
+# or load them straight into the agent:
+ssh-add -K
+
+ssh user@server.example.com
+```
+
+You will need to touch the YubiKey.
+If you used `verify-required`, you also need user verification: a FIDO2 PIN on most keys, or a fingerprint on a [YubiKey Bio](https://www.yubico.com/products/yubikey-bio-series/) (the PIN remains as a fallback if the fingerprint does not match).
+No usable private key is copied off the token — only a handle that still needs the hardware present.
+
+## Topical update on post quantum encryption
 
 Hardware-backed keys protect *where* private key material lives.
 [Post-quantum cryptography](https://www.openssh.org/pq.html) is a different problem: which algorithms stay safe if a cryptographically-relevant quantum computer arrives.
@@ -329,110 +436,3 @@ Until Apple and OpenSSH grow a Secure Enclave-backed SSH key type for ML-DSA, tr
 
 PQC key exchange does not require a new private key file at all.
 PQC authentication keys do — and for those, the hardware-backed story this post cares about is still catching up.
-
-## HOW TO: Generate a key on Linux
-
-Install [`ssh-tpm-agent`](https://github.com/Foxboron/ssh-tpm-agent) (packaged on some distros, or via Go), then create a TPM-sealed key:
-
-```bash
-# Install (one option; your distro may package it)
-go install github.com/foxboron/ssh-tpm-agent/cmd/...@latest
-
-# Create a key bound to this machine's TPM
-ssh-tpm-keygen
-```
-
-That writes something like `~/.ssh/id_ecdsa.tpm` (sealed private key) and `~/.ssh/id_ecdsa.pub` (public key).
-Copy the `.pub` file into `authorized_keys` on servers as usual.
-
-## HOW TO: Generate a key on OSX
-
-On a Mac with a [Secure Enclave](https://support.apple.com/en-gb/guide/security/sec59b0b31ff/web), create a non-exportable identity and export an OpenSSH handle for it:
-
-```bash
-# Non-exportable P-256 key in the Secure Enclave; Touch ID on use
-sc_auth create-ctk-identity -l ssh -k p-256-ne -t bio
-
-# Download the handle into ~/.ssh (not the private key itself)
-cd ~/.ssh && ssh-keygen -K -w /usr/lib/ssh-keychain.dylib -N ""
-```
-
-You will get a public key file (and a small handle file) named after the label.
-Install the `.pub` on your servers.
-
-### A note on ed25519 on the Mac
-
-The OpenSSH Secure Enclave path cannot do [Ed25519](https://en.wikipedia.org/wiki/EdDSA#Ed25519).
-The `sc_auth` / `ssh-keychain.dylib` flow creates [NIST P-256](https://en.wikipedia.org/wiki/Elliptic_Curve_Digital_Signature_Algorithm) keys, so you get something like `sk-ecdsa-sha2-nistp256@openssh.com`, not `ed25519-sk`.
-That is a limit of the SSH integration (and historically of the enclave's supported curves), not of OpenSSH's software Ed25519 support.
-If you want Ed25519 in hardware on a Mac, use a [YubiKey](https://developers.yubico.com/SSH/) (or similar) instead.
-For post-quantum keys, see the section above: OpenSSH `mldsa44-ed25519` is not backed by the Secure Enclave today.
-
-## HOW TO: Generate a key with Yubikey
-
-Plug the [YubiKey](https://developers.yubico.com/SSH/) in, then:
-
-```bash
-ssh-keygen -t ed25519-sk -O resident -O verify-required -f ~/.ssh/id_ed25519_sk
-```
-
-- `ed25519-sk` keeps the private key material on the token ([Yubico's FIDO2 SSH guide](https://developers.yubico.com/SSH/Securing_SSH_with_FIDO2.html))
-- `resident` stores the key handle on the YubiKey so you can reload it on another machine with `ssh-keygen -K`
-- `verify-required` requires user verification as well as a touch: a [FIDO2](https://fidoalliance.org/fido2/) PIN on most YubiKeys, or a fingerprint on the [YubiKey Bio Series](https://www.yubico.com/products/yubikey-bio-series/)
-
-Copy `~/.ssh/id_ed25519_sk.pub` to your servers.
-
-On macOS, Apple's built-in OpenSSH often lacks FIDO support.
-Install OpenSSH from [Homebrew](https://brew.sh/) (`brew install openssh`) and put it first on your `PATH` if `ed25519-sk` is refused.
-
-## HOW TO: Use a key on Linux
-
-Point SSH at the TPM agent, then connect as normal:
-
-```bash
-ssh-tpm-agent --install-user-units
-systemctl --user enable --now ssh-tpm-agent.socket
-
-# In your shell profile, or for this session:
-export SSH_AUTH_SOCK="$(ssh-tpm-agent --print-socket)"
-
-ssh user@server.example.com
-```
-
-The agent loads `*.tpm` keys from `~/.ssh`.
-You may be prompted for a PIN or passphrase if you set one at creation time.
-
-## HOW TO: Use a key on OSX
-
-Tell OpenSSH to use Apple's [Secure Enclave](https://support.apple.com/en-gb/guide/security/sec59b0b31ff/web) provider, then use the handle file:
-
-```bash
-export SSH_SK_PROVIDER=/usr/lib/ssh-keychain.dylib
-
-ssh -i ~/.ssh/id_ecdsa_sk_rk_ssh user@server.example.com
-```
-
-(The exact handle filename depends on the label you chose with `sc_auth`; check `~/.ssh`.)
-
-[Touch ID](https://support.apple.com/en-gb/HT207054) will prompt when the enclave signs.
-You can put the `SSH_SK_PROVIDER` export in your shell profile so you do not have to set it every time.
-
-## HOW TO: Use a key with Yubikey
-
-With the YubiKey plugged in:
-
-```bash
-# If you still have the local key file from generation:
-ssh -i ~/.ssh/id_ed25519_sk user@server.example.com
-
-# On a new machine, reload resident keys from the token:
-ssh-keygen -K
-# or load them straight into the agent:
-ssh-add -K
-
-ssh user@server.example.com
-```
-
-You will need to touch the YubiKey.
-If you used `verify-required`, you also need user verification: a FIDO2 PIN on most keys, or a fingerprint on a [YubiKey Bio](https://www.yubico.com/products/yubikey-bio-series/) (the PIN remains as a fallback if the fingerprint does not match).
-No usable private key is copied off the token — only a handle that still needs the hardware present.
